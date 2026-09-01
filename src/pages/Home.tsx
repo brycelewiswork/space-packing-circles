@@ -280,7 +280,9 @@ export function Home() {
   // cluster paints on the first frame instead of popping in.
   const measured = Math.min(stage.width, stage.height)
   const box = measured > 0 ? measured : Math.min(window.innerWidth, window.innerHeight) * 0.62
-  const radius = Math.max(40, box / 2)
+  // Held off the edges of the stage rather than filling it, so the cluster
+  // reads as an object on the page instead of something cropped by it.
+  const radius = Math.max(40, (box / 2) * 0.85)
 
   return (
     <div className="flex h-svh flex-col items-center justify-center gap-stack-m overflow-hidden bg-surface px-inset-m py-inset-l">
