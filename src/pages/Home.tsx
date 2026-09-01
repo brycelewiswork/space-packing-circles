@@ -28,6 +28,14 @@ function burstTransition(value: { type: "spring" | "easing" } & Record<string, u
   return { duration: value.duration as number, times: [0, 0.38, 1], ease: [ease, ease] }
 }
 
+/**
+ * How long the burst runs. A spring has no duration, so fall back to a value
+ * long enough for any reasonable one to have finished.
+ */
+function burstDurationMs(value: { type: "spring" | "easing" } & Record<string, unknown>): number {
+  return value.type === "easing" ? (value.duration as number) * 1000 : 900
+}
+
 export function Home() {
   const [stageRef, stage] = useMeasure()
 
@@ -114,6 +122,7 @@ export function Home() {
         },
         hue: { type: "slider", default: 250, min: 0, max: 360, step: 1, help: "Starting hue of the colour walk" },
         hueSpread: { type: "slider", default: 100, min: 0, max: 100, step: 1, help: "0 = one flat colour for everyone" },
+        sheen: { type: "slider", default: 0.07, min: 0, max: 0.2, step: 0.005, help: "Top-to-bottom shading on each bubble. 0 = flat colour." },
         showParent: { type: "toggle", default: true, help: "Outline the circle being filled" },
         showRanks: { type: "toggle", default: false, help: "Label each bubble with its size rank" },
       },
@@ -133,13 +142,13 @@ export function Home() {
           damping: 26,
           help: "Drives how bubbles slide to their new spots when the pack rearranges",
         },
-        burst: { type: "slider", default: 1.18, min: 1, max: 1.6, step: 0.01, help: "How far a bubble swells before it bursts" },
+        burst: { type: "slider", default: 1.09, min: 1, max: 1.6, step: 0.01, help: "How far a bubble swells before it bursts" },
         shrink: {
           type: "easing",
           duration: 0.3,
-          // Snaps out of the swell and accelerates into nothing — a burst
-          // wants a different shape from the spring that brings it in.
-          ease: [0.65, 0, 0.85, 0.2] as [number, number, number, number],
+          // Leaves fast and eases into nothing — a burst wants a different
+          // shape from the spring that brings it in.
+          ease: [0.09, 0.72, 0.6, 1] as [number, number, number, number],
           help: "The out's own curve and duration — independent of Grow",
         },
       },
@@ -215,6 +224,7 @@ export function Home() {
       repack: toTransition(v.pop.travel),
       burst: v.pop.burst,
       burstTransition: burstTransition(v.pop.shrink),
+      burstMs: burstDurationMs(v.pop.shrink),
     }),
     [v.pop.grow, v.pop.travel, v.pop.burst, v.pop.shrink],
   )
@@ -233,20 +243,9 @@ export function Home() {
   const measured = Math.min(stage.width, stage.height)
   const box = measured > 0 ? measured : Math.min(window.innerWidth, window.innerHeight) * 0.62
   const radius = Math.max(40, box / 2)
-  const smallest = circles.length ? Math.min(...circles.map((c) => c.r)) : 0
-  const largest = circles.length ? Math.max(...circles.map((c) => c.r)) : 1
-  const coverage = circles.reduce((sum, c) => sum + c.r * c.r, 0) * 100
 
   return (
-    <div className="flex h-svh flex-col items-center justify-between overflow-hidden bg-surface px-inset-m py-inset-l">
-      <header className="flex w-full max-w-md flex-col items-center gap-stack-3xs text-center">
-        <h1 className="text-title-3 font-medium text-label">Space packing circles</h1>
-        <p className="text-footnote tabular-nums text-label-secondary">
-          {count} {count === 1 ? "person" : "people"} · {(smallest / largest).toFixed(2)} smallest ÷ largest ·{" "}
-          {coverage.toFixed(0)}% of the circle filled
-        </p>
-      </header>
-
+    <div className="flex h-svh flex-col items-center justify-center gap-stack-m overflow-hidden bg-surface px-inset-m py-inset-l">
       <div ref={stageRef} className="flex min-h-0 w-full flex-1 items-center justify-center py-stack-s">
         <BubbleCluster
           circles={circles}
@@ -258,40 +257,45 @@ export function Home() {
           hueSpread={v.look.hueSpread}
           showParent={v.look.showParent}
           showRanks={v.look.showRanks}
+          sheen={v.look.sheen}
           motion={bubbleMotion}
         />
       </div>
 
       <footer className="flex w-full max-w-md flex-col items-center gap-stack-xs">
         <div className="flex items-center gap-inline-m">
-          <Button
-            variant="secondary"
-            size="icon-lg"
-            className="size-12 [&_svg]:size-5"
-            aria-label="Remove a person"
-            disabled={count <= 1}
-            onClick={() => setCount(count - 1)}
-          >
-            <IconMinus />
-          </Button>
+          <div className="w-14 text-right font-mono text-title-2 tabular-nums text-label">{count}</div>
 
-          <div className="w-14 text-center font-mono text-title-2 tabular-nums text-label">{count}</div>
+          {/* − and + sit as one stepper rather than straddling the number, so
+              you can thumb both without moving your hand across the count. */}
+          <div className="flex items-center gap-inline-3xs">
+            <Button
+              variant="secondary"
+              size="icon-lg"
+              className="size-12 [&_svg]:size-5"
+              aria-label="Remove a person"
+              disabled={count <= 1}
+              onClick={() => setCount(count - 1)}
+            >
+              <IconMinus />
+            </Button>
 
-          <Button
-            variant="secondary"
-            size="icon-lg"
-            className="size-12 [&_svg]:size-5"
-            aria-label="Add a person"
-            disabled={count >= MAX_PEOPLE}
-            onClick={() => setCount(count + 1)}
-          >
-            <IconPlus />
-          </Button>
+            <Button
+              variant="secondary"
+              size="icon-lg"
+              className="size-12 [&_svg]:size-5"
+              aria-label="Add a person"
+              disabled={count >= MAX_PEOPLE}
+              onClick={() => setCount(count + 1)}
+            >
+              <IconPlus />
+            </Button>
+          </div>
 
           <Button
             variant={v.rotation.spin ? "default" : "outline"}
             size="icon-lg"
-            className="ml-inline-s size-12 [&_svg]:size-5"
+            className="size-12 [&_svg]:size-5"
             aria-label="Toggle global rotation"
             aria-pressed={v.rotation.spin}
             onClick={() => setValue("rotation.spin", !v.rotation.spin)}

@@ -1,5 +1,5 @@
-import { memo } from "react"
-import { AnimatePresence, motion, useTransform, type MotionValue, type Transition } from "motion/react"
+import { useEffect, useRef, useState } from "react"
+import { motion, useTransform, type MotionValue, type Transition } from "motion/react"
 import type { PackedCircle } from "@/lib/circle-packing"
 
 export type AvatarStyle = "initials" | "glyph" | "solid"
@@ -17,6 +17,8 @@ export interface BubbleClusterProps {
   hueSpread: number
   showParent: boolean
   showRanks: boolean
+  /** Lightness spread between the top and bottom of a bubble. */
+  sheen: number
   motion: BubbleMotion
 }
 
@@ -29,6 +31,8 @@ export interface BubbleMotion {
   burst: number
   /** The out's own curve — deliberately not derived from `pop`. */
   burstTransition: Transition
+  /** How long the burst runs, in ms. Drives when a departed bubble is dropped. */
+  burstMs: number
 }
 
 const NAMES = [
@@ -54,10 +58,24 @@ function initials(id: number) {
     .join("")
 }
 
+const BASE_LIGHTNESS = 0.68
+
 /** Golden-angle hue walk, so neighbouring ids never land on the same colour. */
-function personFill(id: number, hue: number, spread: number) {
-  const h = (hue + id * 137.508 * (spread / 100)) % 360
-  return `oklch(0.68 0.15 ${h.toFixed(1)})`
+function personHue(id: number, hue: number, spread: number) {
+  return (hue + id * 137.508 * (spread / 100)) % 360
+}
+
+/**
+ * Top and bottom stops for one bubble. Lit from above: the top edge lifts and
+ * the bottom drops by the same amount, so the mid-tone stays put and only the
+ * shading changes as `sheen` opens up.
+ */
+function personStops(id: number, hue: number, spread: number, sheen: number) {
+  const h = personHue(id, hue, spread).toFixed(1)
+  return {
+    top: `oklch(${(BASE_LIGHTNESS + sheen).toFixed(3)} 0.15 ${h})`,
+    bottom: `oklch(${(BASE_LIGHTNESS - sheen).toFixed(3)} 0.15 ${h})`,
+  }
 }
 
 /** A head-and-shoulders glyph drawn in the bubble's own unit space. */
@@ -70,86 +88,6 @@ function Glyph() {
   )
 }
 
-const Bubble = memo(function Bubble({
-  circle,
-  radius,
-  rotation,
-  uprightFaces,
-  avatar,
-  hue,
-  hueSpread,
-  showRanks,
-  motion: bubbleMotion,
-}: {
-  circle: PackedCircle
-} & Omit<BubbleClusterProps, "circles" | "showParent">) {
-  const counter = useTransform(rotation, (deg) => (uprightFaces ? -deg : 0))
-  const px = circle.r * radius
-  // Type shrinks a little faster than the bubble does, so a small bubble reads
-  // as "a smaller avatar" rather than "the same avatar, zoomed out".
-  const fontSize = Math.max(0, px * 0.62 - 1)
-  const { repack, pop, burst, burstTransition } = bubbleMotion
-
-  const x = circle.x * radius
-  const y = circle.y * radius
-
-  return (
-    <motion.g
-      // Grows in place rather than flying out from the middle — a bubble
-      // appears where it is, it doesn't travel to get there.
-      initial={{ x, y, scale: 0, opacity: 0 }}
-      animate={{ x, y, scale: px, opacity: 1 }}
-      // Swell, then burst. The overshoot on the way out is what sells it as a
-      // bubble popping instead of an element being removed.
-      exit={{
-        scale: [px, px * burst, 0],
-        opacity: [1, 1, 0],
-        // The out carries its own transition rather than inheriting the springs
-        // below — a bubble bursting is a different gesture from one growing in.
-        transition: burstTransition,
-      }}
-      transition={{
-        default: repack,
-        scale: pop,
-        opacity: { duration: 0.18 },
-      }}
-      style={{ color: "#fff" }}
-    >
-      <circle r={1} fill={personFill(circle.id, hue, hueSpread)} />
-      <motion.g style={{ rotate: counter }}>
-        {avatar === "glyph" && <Glyph />}
-        {avatar === "initials" && (
-          <text
-            textAnchor="middle"
-            dominantBaseline="central"
-            fill="#fff"
-            fontWeight={560}
-            // Drawn inside a unit circle that the parent scales up by `px`, so
-            // the size is expressed as a fraction of the bubble, not in pixels.
-            fontSize={fontSize / px}
-            letterSpacing={-0.02}
-            style={{ fontFamily: "var(--font-sans)" }}
-          >
-            {initials(circle.id)}
-          </text>
-        )}
-        {showRanks && (
-          <text
-            textAnchor="middle"
-            dominantBaseline="central"
-            y={0.62}
-            fill="rgba(255,255,255,0.65)"
-            fontSize={0.24}
-            style={{ fontFamily: "var(--font-mono)" }}
-          >
-            {circle.rank}
-          </text>
-        )}
-      </motion.g>
-    </motion.g>
-  )
-})
-
 export function BubbleCluster({
   circles,
   radius,
@@ -160,9 +98,61 @@ export function BubbleCluster({
   hueSpread,
   showParent,
   showRanks,
+  sheen,
   motion: bubbleMotion,
 }: BubbleClusterProps) {
   const size = radius * 2
+  const { repack, pop, burst, burstTransition, burstMs } = bubbleMotion
+
+  // One counter-rotation for the whole cluster rather than one per bubble —
+  // every face needs exactly the same correction.
+  const counter = useTransform(rotation, (deg) => (uprightFaces ? -deg : 0))
+
+  // Departures are tracked by hand rather than with AnimatePresence, which
+  // finished the burst but then left the node mounted at scale 0 — one dead
+  // node per person removed. Here the bubble is kept in the list, animated
+  // out, and dropped on a timer we own.
+  const [departing, setDeparting] = useState<PackedCircle[]>([])
+  const lastSeen = useRef(new Map<number, PackedCircle>())
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>())
+
+  // Cleared only on unmount. Tying these to the effect's cleanup would cancel
+  // a pending removal every time the count changed again, so rapid clicking
+  // stranded a ghost per burst that was still in flight.
+  useEffect(() => {
+    const pending = timers.current
+    return () => {
+      pending.forEach(clearTimeout)
+      pending.clear()
+    }
+  }, [])
+
+  useEffect(() => {
+    const live = new Map(circles.map((c) => [c.id, c]))
+    const gone: PackedCircle[] = []
+    for (const [id, circle] of lastSeen.current) {
+      if (!live.has(id)) gone.push(circle)
+    }
+    lastSeen.current = live
+    if (gone.length === 0) return
+
+    const goneIds = new Set(gone.map((c) => c.id))
+    // Keyed by person, so someone removed, re-added and removed again inside
+    // one burst window can't end up in the list twice under the same key.
+    setDeparting((current) => [...current.filter((c) => !goneIds.has(c.id)), ...gone])
+    const timer = setTimeout(() => {
+      timers.current.delete(timer)
+      setDeparting((current) => current.filter((c) => !goneIds.has(c.id)))
+    }, burstMs + 80)
+    timers.current.add(timer)
+  }, [circles, burstMs])
+
+  // A bubble that left and came straight back is live again, so it must not
+  // also render as a departing ghost under the same key.
+  const present = new Set(circles.map((c) => c.id))
+  const ghosts = departing.filter((c) => !present.has(c.id))
+  const rendered = [...circles, ...ghosts]
+
   return (
     <svg
       width={size}
@@ -171,31 +161,97 @@ export function BubbleCluster({
       role="img"
       aria-label={`Group of ${circles.length} ${circles.length === 1 ? "person" : "people"}`}
     >
+      <defs>
+        {rendered.map((c) => {
+          const { top, bottom } = personStops(c.id, hue, hueSpread, sheen)
+          return (
+            <linearGradient key={c.id} id={`bubble-${c.id}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor={top} />
+              <stop offset="1" stopColor={bottom} />
+            </linearGradient>
+          )
+        })}
+      </defs>
       {showParent && (
+        // Filled, not just outlined — a hairline ring on the page background is
+        // too faint to read the bubbles against, so the container carries a
+        // tint that separates it from the page behind it.
         <circle
           r={radius - 0.5}
-          fill="none"
+          fill="var(--color-fill-quaternary)"
           stroke="var(--color-stroke-faint)"
           strokeWidth={1}
         />
       )}
       <motion.g style={{ rotate: rotation }}>
-        <AnimatePresence>
-          {circles.map((c) => (
-            <Bubble
-              key={c.id}
-              circle={c}
-              radius={radius}
-              rotation={rotation}
-              uprightFaces={uprightFaces}
-              avatar={avatar}
-              hue={hue}
-              hueSpread={hueSpread}
-              showRanks={showRanks}
-              motion={bubbleMotion}
-            />
-          ))}
-        </AnimatePresence>
+        {rendered.map((c) => {
+          const leaving = !present.has(c.id)
+          const px = c.r * radius
+            // Type shrinks a little faster than the bubble does, so a small
+            // bubble reads as "a smaller avatar" rather than "the same avatar,
+            // zoomed out". It's drawn inside a unit circle that the parent
+            // scales up by `px`, so the size is a fraction of the bubble
+            // rather than a pixel value.
+            const fontSize = Math.max(0, px * 0.62 - 1) / px
+
+            return (
+              <motion.g
+                key={c.id}
+                // Grows in place rather than flying out from the middle — a
+                // bubble appears where it is, it doesn't travel to get there.
+                initial={{ x: c.x * radius, y: c.y * radius, scale: 0, opacity: 0 }}
+                animate={
+                  leaving
+                    ? // Swell, then burst.
+                      { scale: [px, px * burst, 0], opacity: [1, 1, 0] }
+                    : { x: c.x * radius, y: c.y * radius, scale: px, opacity: 1 }
+                }
+                transition={
+                  leaving
+                    ? // Bursting is a different gesture from growing in, so it
+                      // uses its own curve rather than the springs below.
+                      burstTransition
+                    : { default: repack, scale: pop, opacity: { duration: 0.18 } }
+                }
+                style={{ color: "#fff" }}
+              >
+                {/*
+                  The fill lives inside the upright group so the light keeps
+                  coming from the top while the cluster spins, instead of the
+                  shading tumbling around with the bubble.
+                */}
+                <motion.g style={{ rotate: counter }}>
+                  <circle r={1} fill={`url(#bubble-${c.id})`} />
+                  {avatar === "glyph" && <Glyph />}
+                  {avatar === "initials" && (
+                    <text
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fill="#fff"
+                      fontWeight={560}
+                      fontSize={fontSize}
+                      letterSpacing={-0.02}
+                      style={{ fontFamily: "var(--font-sans)" }}
+                    >
+                      {initials(c.id)}
+                    </text>
+                  )}
+                  {showRanks && (
+                    <text
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      y={0.62}
+                      fill="rgba(255,255,255,0.65)"
+                      fontSize={0.24}
+                      style={{ fontFamily: "var(--font-mono)" }}
+                    >
+                      {c.rank}
+                    </text>
+                  )}
+                </motion.g>
+              </motion.g>
+          )
+        })}
       </motion.g>
     </svg>
   )
