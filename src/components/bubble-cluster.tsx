@@ -121,6 +121,13 @@ export function BubbleCluster({
   const size = radius * 2
   const { repack, pop, burst, burstTransition, burstMs, twist, twistJitter } = bubbleMotion
 
+  const spinRef = useRef<SVGGElement>(null)
+  useEffect(() => {
+    const apply = (deg: number) => spinRef.current?.setAttribute("transform", `rotate(${deg})`)
+    apply(rotation.get())
+    return rotation.on("change", apply)
+  }, [rotation])
+
   // One counter-rotation for the whole cluster rather than one per bubble —
   // every face needs exactly the same correction.
   const counter = useTransform(rotation, (deg) => (uprightFaces ? -deg : 0))
@@ -200,7 +207,19 @@ export function BubbleCluster({
           strokeWidth={1}
         />
       )}
-      <motion.g style={{ rotate: rotation }}>
+      {/*
+        Rotation goes through SVG's own `transform` attribute rather than a CSS
+        transform. SVG `rotate(deg)` turns about the current user-space origin,
+        which is exactly the parent circle's centre — no transform-origin to
+        resolve. A CSS rotate is subject to `transform-box`: the default
+        `fill-box` spins the cluster about its own bounding-box centre (off the
+        circle's centre, so bubbles swing outside the rim), and `view-box` is
+        resolved inconsistently when the viewBox origin is negative, as ours is.
+
+        Driven imperatively off the motion value so spinning still costs no
+        React renders.
+      */}
+      <g ref={spinRef}>
         {rendered.map((c) => {
           const leaving = !present.has(c.id)
           const px = c.r * radius
@@ -289,7 +308,7 @@ export function BubbleCluster({
               </motion.g>
           )
         })}
-      </motion.g>
+      </g>
     </svg>
   )
 }
