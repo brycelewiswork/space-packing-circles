@@ -227,15 +227,20 @@ export function BubbleCluster({
                 }}
                 animate={
                   leaving
-                    ? // Swell, then burst.
-                      { scale: [px, px * burst, 0], opacity: [1, 1, 0] }
+                    ? // Swell, then burst — upright. The twist belongs to the
+                      // arrival only, so a bubble pulled while it is still
+                      // turning in drops the rest of its rotation rather than
+                      // carrying it into the burst.
+                      { scale: [px, px * burst, 0], opacity: [1, 1, 0], rotate: 0 }
                     : { x: c.x * radius, y: c.y * radius, scale: px, opacity: 1, rotate: 0 }
                 }
                 transition={
                   leaving
                     ? // Bursting is a different gesture from growing in, so it
                       // uses its own curve rather than the springs below.
-                      burstTransition
+                      // Rotation resolves instantly so it never reads as part
+                      // of the exit.
+                      { ...burstTransition, rotate: { duration: 0 } }
                     : {
                         default: repack,
                         scale: pop,
