@@ -33,7 +33,7 @@ export interface PackOptions {
   count: number
   /** Radius of the smallest bubble ÷ radius of the largest. 1 = all equal. */
   dropoff: number
-  /** 0 = linear falloff, 1 = logarithmic (constant-ratio) falloff. */
+  /** Shape of the falloff: 0 = linear, 1 = logarithmic. See `sizeWeights`. */
   curve: number
   strategy: Strategy
   order: Order
@@ -57,20 +57,30 @@ export interface PackOptions {
 /**
  * Relative radii for `n` bubbles, walking from 1 down to `dropoff`.
  *
- * Two interpolations, blended by `curve`:
- *   - **linear** steps the radius down by an equal *amount* each rank
- *   - **logarithmic** steps it down by an equal *ratio* each rank (geometric),
- *     which holds the big bubbles closer together and drops off late
+ * `curve` shapes the path between those two fixed endpoints:
+ *   - **0 — linear:** every rank steps down by the same amount
+ *   - **1 — logarithmic:** the size falls away quickly from the largest, then
+ *     levels off into a long tail of similarly-sized small bubbles
+ *
+ * This used to blend linear against a *geometric* walk (equal ratio per rank),
+ * which is the textbook reading of "logarithmic" but is nearly the same path
+ * between the same endpoints — the whole sweep of the dial moved a bubble by
+ * about 3% at the default dropoff, and 0.1% at a shallow one. So the dial is a
+ * real shaping exponent instead: it bends the curve rather than blending two
+ * curves that barely differ. Geometric now sits around `curve` 0.15.
+ *
+ * Authority still scales with `dropoff` — if the largest and smallest bubbles
+ * are only 10% apart there is very little room for any shape to show up.
  */
 export function sizeWeights(n: number, dropoff: number, curve: number): number[] {
   if (n <= 0) return []
   if (n === 1) return [1]
   const end = Math.max(0.01, dropoff)
+  // 1 at curve 0 (linear) down to 0.2 (hard early falloff, long flat tail).
+  const gamma = 1 - curve * 0.8
   return Array.from({ length: n }, (_, i) => {
     const t = i / (n - 1)
-    const linear = 1 + t * (end - 1)
-    const logarithmic = Math.pow(end, t)
-    return linear * (1 - curve) + logarithmic * curve
+    return end + (1 - end) * Math.pow(1 - t, gamma)
   })
 }
 

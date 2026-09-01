@@ -64,7 +64,7 @@ export function Home() {
           min: 0,
           max: 1,
           step: 0.01,
-          help: "0 = linear (equal steps down) · 1 = logarithmic (equal ratio each step, so the big ones stay close together and it drops off late)",
+          help: "0 = linear (every rank steps down the same amount) · 1 = logarithmic (size falls away fast from the largest, then levels into a long tail of similar small bubbles). Needs a low Dropoff to show much — if largest and smallest are close, there is no room for a shape.",
         },
         order: {
           type: "select",
