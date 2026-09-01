@@ -142,6 +142,22 @@ export function Home() {
           damping: 26,
           help: "Drives how bubbles slide to their new spots when the pack rearranges",
         },
+        twist: {
+          type: "slider",
+          default: -30,
+          min: -180,
+          max: 180,
+          step: 1,
+          help: "Degrees a bubble is twisted by when it appears, before it settles upright. Negative = anticlockwise.",
+        },
+        twistJitter: {
+          type: "slider",
+          default: 6,
+          min: 0,
+          max: 45,
+          step: 1,
+          help: "± variation on the twist, per person, so arrivals don't all turn in lockstep",
+        },
         burst: { type: "slider", default: 1.09, min: 1, max: 1.6, step: 0.01, help: "How far a bubble swells before it bursts" },
         shrink: {
           type: "easing",
@@ -225,8 +241,10 @@ export function Home() {
       burst: v.pop.burst,
       burstTransition: burstTransition(v.pop.shrink),
       burstMs: burstDurationMs(v.pop.shrink),
+      twist: v.pop.twist,
+      twistJitter: v.pop.twistJitter,
     }),
-    [v.pop.grow, v.pop.travel, v.pop.burst, v.pop.shrink],
+    [v.pop.grow, v.pop.travel, v.pop.burst, v.pop.shrink, v.pop.twist, v.pop.twistJitter],
   )
 
   // Rotation lives in a motion value so spinning never re-renders React.

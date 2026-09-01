@@ -33,6 +33,10 @@ export interface BubbleMotion {
   burstTransition: Transition
   /** How long the burst runs, in ms. Drives when a departed bubble is dropped. */
   burstMs: number
+  /** Degrees a bubble is twisted by when it appears. Negative = anticlockwise. */
+  twist: number
+  /** ± degrees of per-person variation on that twist. */
+  twistJitter: number
 }
 
 const NAMES = [
@@ -59,6 +63,19 @@ function initials(id: number) {
 }
 
 const BASE_LIGHTNESS = 0.68
+
+/**
+ * The angle a bubble starts at before it settles upright. Varied per person so
+ * a row of arrivals doesn't twist in lockstep — hashed off the id rather than
+ * drawn at random, so a bubble keeps its angle across re-renders instead of
+ * jumping to a new one mid-flight.
+ */
+function entryTwist(id: number, twist: number, jitter: number) {
+  if (jitter === 0) return twist
+  const noise = Math.sin((id + 1) * 127.1) * 43758.5453
+  const offset = (noise - Math.floor(noise)) * 2 - 1
+  return twist + offset * jitter
+}
 
 /** Golden-angle hue walk, so neighbouring ids never land on the same colour. */
 function personHue(id: number, hue: number, spread: number) {
@@ -102,7 +119,7 @@ export function BubbleCluster({
   motion: bubbleMotion,
 }: BubbleClusterProps) {
   const size = radius * 2
-  const { repack, pop, burst, burstTransition, burstMs } = bubbleMotion
+  const { repack, pop, burst, burstTransition, burstMs, twist, twistJitter } = bubbleMotion
 
   // One counter-rotation for the whole cluster rather than one per bubble —
   // every face needs exactly the same correction.
@@ -199,19 +216,34 @@ export function BubbleCluster({
                 key={c.id}
                 // Grows in place rather than flying out from the middle — a
                 // bubble appears where it is, it doesn't travel to get there.
-                initial={{ x: c.x * radius, y: c.y * radius, scale: 0, opacity: 0 }}
+                // `initial` only runs on mount, so only a genuinely new bubble
+                // twists — re-packing an existing one leaves it upright.
+                initial={{
+                  x: c.x * radius,
+                  y: c.y * radius,
+                  scale: 0,
+                  opacity: 0,
+                  rotate: entryTwist(c.id, twist, twistJitter),
+                }}
                 animate={
                   leaving
                     ? // Swell, then burst.
                       { scale: [px, px * burst, 0], opacity: [1, 1, 0] }
-                    : { x: c.x * radius, y: c.y * radius, scale: px, opacity: 1 }
+                    : { x: c.x * radius, y: c.y * radius, scale: px, opacity: 1, rotate: 0 }
                 }
                 transition={
                   leaving
                     ? // Bursting is a different gesture from growing in, so it
                       // uses its own curve rather than the springs below.
                       burstTransition
-                    : { default: repack, scale: pop, opacity: { duration: 0.18 } }
+                    : {
+                        default: repack,
+                        scale: pop,
+                        // Untwisting rides the same spring as the pop, so the
+                        // bubble lands its angle and its size together.
+                        rotate: pop,
+                        opacity: { duration: 0.18 },
+                      }
                 }
                 style={{ color: "#fff" }}
               >
