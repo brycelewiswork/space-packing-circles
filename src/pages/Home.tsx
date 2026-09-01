@@ -4,10 +4,29 @@ import { useAnimationFrame, useMotionValue, type Transition } from "motion/react
 import { IconMinus, IconPlus, IconRotateClockwise } from "@tabler/icons-react"
 import { useDialKitController } from "@/components/dialkit"
 import { Button } from "@/components/ui/button"
-import { BubbleCluster, type AvatarStyle } from "@/components/bubble-cluster"
+import { BubbleCluster, type AvatarStyle, type BubbleMotion } from "@/components/bubble-cluster"
 import { packGroup, type Order, type Strategy } from "@/lib/circle-packing"
 
 const MAX_PEOPLE = 40
+
+/** A dialkit spring/easing control value, as a motion transition. */
+function toTransition(value: { type: "spring" | "easing" } & Record<string, unknown>): Transition {
+  return value.type === "easing"
+    ? { duration: value.duration as number, ease: value.ease as [number, number, number, number] }
+    : { ...value, type: "spring" }
+}
+
+/**
+ * The exit runs three keyframes (size → swell → gone), so `times` places the
+ * peak and each segment needs its own easing. A spring can't express that, so
+ * if the control is flipped to Physics the keyframe timing is dropped and the
+ * spring drives the whole burst instead.
+ */
+function burstTransition(value: { type: "spring" | "easing" } & Record<string, unknown>): Transition {
+  if (value.type !== "easing") return { ...value, type: "spring" }
+  const ease = value.ease as [number, number, number, number]
+  return { duration: value.duration as number, times: [0, 0.38, 1], ease: [ease, ease] }
+}
 
 export function Home() {
   const [stageRef, stage] = useMeasure()
@@ -97,7 +116,32 @@ export function Home() {
         hueSpread: { type: "slider", default: 100, min: 0, max: 100, step: 1, help: "0 = one flat colour for everyone" },
         showParent: { type: "toggle", default: true, help: "Outline the circle being filled" },
         showRanks: { type: "toggle", default: false, help: "Label each bubble with its size rank" },
-        bounce: { type: "spring", stiffness: 260, damping: 26 },
+      },
+
+      pop: {
+        _help: "How a bubble comes in and goes out",
+        grow: {
+          type: "spring",
+          stiffness: 900,
+          damping: 46,
+          mass: 2.1,
+          help: "Drives scale on the way in. The overshoot is the pop.",
+        },
+        travel: {
+          type: "spring",
+          stiffness: 220,
+          damping: 26,
+          help: "Drives how bubbles slide to their new spots when the pack rearranges",
+        },
+        burst: { type: "slider", default: 1.18, min: 1, max: 1.6, step: 0.01, help: "How far a bubble swells before it bursts" },
+        shrink: {
+          type: "easing",
+          duration: 0.3,
+          // Snaps out of the swell and accelerates into nothing — a burst
+          // wants a different shape from the spring that brings it in.
+          ease: [0.65, 0, 0.85, 0.2] as [number, number, number, number],
+          help: "The out's own curve and duration — independent of Grow",
+        },
       },
     },
     {
@@ -163,14 +207,16 @@ export function Home() {
     ],
   )
 
-  // The dialkit `spring` control can be flipped to an easing curve in the panel,
+  // A dialkit `spring` control can be flipped to an easing curve in the panel,
   // so normalise whichever it is into a motion transition.
-  const transition = useMemo<Transition>(
-    () =>
-      v.look.bounce.type === "easing"
-        ? { duration: v.look.bounce.duration, ease: v.look.bounce.ease }
-        : { ...v.look.bounce, type: "spring" },
-    [v.look.bounce],
+  const bubbleMotion = useMemo<BubbleMotion>(
+    () => ({
+      pop: toTransition(v.pop.grow),
+      repack: toTransition(v.pop.travel),
+      burst: v.pop.burst,
+      burstTransition: burstTransition(v.pop.shrink),
+    }),
+    [v.pop.grow, v.pop.travel, v.pop.burst, v.pop.shrink],
   )
 
   // Rotation lives in a motion value so spinning never re-renders React.
@@ -212,7 +258,7 @@ export function Home() {
           hueSpread={v.look.hueSpread}
           showParent={v.look.showParent}
           showRanks={v.look.showRanks}
-          transition={transition}
+          motion={bubbleMotion}
         />
       </div>
 

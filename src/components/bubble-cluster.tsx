@@ -17,8 +17,18 @@ export interface BubbleClusterProps {
   hueSpread: number
   showParent: boolean
   showRanks: boolean
-  /** How a bubble animates when it enters, leaves, or gets re-packed. */
-  transition: Transition
+  motion: BubbleMotion
+}
+
+export interface BubbleMotion {
+  /** Drives x/y — how a bubble travels when the cluster re-packs. */
+  repack: Transition
+  /** Drives scale. Bouncy on purpose: the overshoot is the "pop". */
+  pop: Transition
+  /** How far a bubble swells before it bursts, as a multiple of its size. */
+  burst: number
+  /** The out's own curve — deliberately not derived from `pop`. */
+  burstTransition: Transition
 }
 
 const NAMES = [
@@ -69,7 +79,7 @@ const Bubble = memo(function Bubble({
   hue,
   hueSpread,
   showRanks,
-  transition,
+  motion: bubbleMotion,
 }: {
   circle: PackedCircle
 } & Omit<BubbleClusterProps, "circles" | "showParent">) {
@@ -78,18 +88,31 @@ const Bubble = memo(function Bubble({
   // Type shrinks a little faster than the bubble does, so a small bubble reads
   // as "a smaller avatar" rather than "the same avatar, zoomed out".
   const fontSize = Math.max(0, px * 0.62 - 1)
+  const { repack, pop, burst, burstTransition } = bubbleMotion
+
+  const x = circle.x * radius
+  const y = circle.y * radius
 
   return (
     <motion.g
-      initial={{ x: 0, y: 0, scale: 0, opacity: 0 }}
-      animate={{
-        x: circle.x * radius,
-        y: circle.y * radius,
-        scale: px,
-        opacity: 1,
+      // Grows in place rather than flying out from the middle — a bubble
+      // appears where it is, it doesn't travel to get there.
+      initial={{ x, y, scale: 0, opacity: 0 }}
+      animate={{ x, y, scale: px, opacity: 1 }}
+      // Swell, then burst. The overshoot on the way out is what sells it as a
+      // bubble popping instead of an element being removed.
+      exit={{
+        scale: [px, px * burst, 0],
+        opacity: [1, 1, 0],
+        // The out carries its own transition rather than inheriting the springs
+        // below — a bubble bursting is a different gesture from one growing in.
+        transition: burstTransition,
       }}
-      exit={{ scale: 0, opacity: 0 }}
-      transition={transition}
+      transition={{
+        default: repack,
+        scale: pop,
+        opacity: { duration: 0.18 },
+      }}
       style={{ color: "#fff" }}
     >
       <circle r={1} fill={personFill(circle.id, hue, hueSpread)} />
@@ -137,7 +160,7 @@ export function BubbleCluster({
   hueSpread,
   showParent,
   showRanks,
-  transition,
+  motion: bubbleMotion,
 }: BubbleClusterProps) {
   const size = radius * 2
   return (
@@ -169,7 +192,7 @@ export function BubbleCluster({
               hue={hue}
               hueSpread={hueSpread}
               showRanks={showRanks}
-              transition={transition}
+              motion={bubbleMotion}
             />
           ))}
         </AnimatePresence>
