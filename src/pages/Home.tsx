@@ -343,10 +343,6 @@ export function Home() {
             <IconRotateClockwise />
           </Button>
         </div>
-
-        <p className="text-caption text-label-tertiary">
-          ± or ↑↓ to change the count · everything else is in the panel
-        </p>
       </footer>
     </div>
   )
