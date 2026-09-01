@@ -102,7 +102,7 @@ export function Home() {
           min: -1,
           max: 1,
           step: 0.01,
-          help: "Sort by size along the radius. Positive draws the big bubbles into the middle and pushes the small ones out to the rim; negative reverses it. Needs some settling passes to take effect.",
+          help: "Sort by size along the radius. Positive draws the big bubbles into the middle and pushes the small ones out to the rim; negative reverses it — though the unsorted front chain is already close to that, so there is little for it to do.",
         },
         centering: {
           type: "slider",

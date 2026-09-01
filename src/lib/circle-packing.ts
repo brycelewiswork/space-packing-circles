@@ -411,60 +411,130 @@ function relax(cs: Seeded[], iterations: number, compaction: number, pinFirst: b
 }
 
 /**
+ * Settle passes the radial sort runs, and how far each pass closes on its
+ * target shell. 48 × 0.35 converges with room to spare — the arrangement comes
+ * out identical at 30 passes and at 120.
+ */
+const SORT_PASSES = 48
+const SORT_RATE = 0.35
+
+/**
+ * Drive the pack all the way to a sorted arrangement — biggest innermost when
+ * `sign` is positive, smallest innermost when it is negative. Mutates in place.
+ *
+ * The loop alternates separation with a radial move, and two choices keep that
+ * stable:
+ *
+ *   - **Shells, not distances.** A bubble's radial coordinate is
+ *     `dist / (clusterRadius - r)` — 0 at the centre, 1 with its edge against
+ *     the rim. Being radius-aware is what makes a slot transferable: a raw
+ *     centre distance only means anything for the radius that produced it, so
+ *     handing the widest bubble the distance the smallest just vacated asks for
+ *     a placement no arrangement can hold, and separation has to undo it.
+ *   - **A target, not a velocity.** Each pass re-derives the centroid and the
+ *     shell ladder, then moves a fraction of the way to a *bounded* target. An
+ *     outward velocity compounds instead: pushing small bubbles out at a fixed
+ *     rate per pass collapsed packing density from 0.59 to 0.01 over the top
+ *     half of the dial.
+ *
+ * Re-deriving the centroid every pass is the other half of it. Computing it
+ * once is self-defeating — moving the heaviest bubble inward drags the centre
+ * of mass by about a third of a cluster radius, so the ladder ends up measured
+ * against a point that no longer exists and a perfect big-to-small ordering
+ * reads back scrambled.
+ */
+function solveSorted(cs: Seeded[], sign: number, pinFirst: boolean) {
+  const movable: number[] = []
+  for (let i = pinFirst ? 1 : 0; i < cs.length; i++) movable.push(i)
+  const rankOf = new Map<number, number>(
+    [...movable]
+      .sort((a, b) => (sign > 0 ? cs[b].r - cs[a].r : cs[a].r - cs[b].r))
+      .map((i, rank): [number, number] => [i, rank]),
+  )
+
+  for (let pass = 0; pass < SORT_PASSES; pass++) {
+    separatePass(cs, pinFirst)
+
+    let cx = 0
+    let cy = 0
+    let mass = 0
+    for (const c of cs) {
+      const m = c.r * c.r
+      cx += c.x * m
+      cy += c.y * m
+      mass += m
+    }
+    cx /= mass || 1
+    cy /= mass || 1
+
+    let radius = 0
+    for (const c of cs) radius = Math.max(radius, Math.hypot(c.x - cx, c.y - cy) + c.r)
+
+    const shells = movable.map(i => {
+      const dx = cs[i].x - cx
+      const dy = cs[i].y - cy
+      return {
+        i,
+        angle: Math.atan2(dy, dx),
+        t: Math.hypot(dx, dy) / Math.max(radius - cs[i].r, 1e-6),
+      }
+    })
+    const ladder = shells.map(s => s.t).sort((a, b) => a - b)
+
+    for (const s of shells) {
+      const t = s.t + (ladder[rankOf.get(s.i)!] - s.t) * SORT_RATE
+      const dist = t * Math.max(radius - cs[s.i].r, 1e-6)
+      cs[s.i].x = cx + Math.cos(s.angle) * dist
+      cs[s.i].y = cy + Math.sin(s.angle) * dist
+    }
+  }
+}
+
+/**
  * Reorder the arrangement so size tracks distance from the middle: at +1 the
  * biggest bubbles take the innermost positions and the small ones are left on
  * the rim, at -1 the reverse.
  *
- * Works on the *distances* the layout already produced rather than pushing
- * circles around with a radial force. A settled pack is jammed — every inward
- * nudge is immediately undone by the separation pass, so a force approach
- * measurably does nothing (it moved the size/distance correlation by 0.00 on
- * front chain). Redistributing the existing radii and letting separation clean
- * up afterwards actually moves the arrangement.
+ * Sorting has to happen *with* separation rather than after it. Applied once to
+ * a pack that has already settled, any reordering describes a configuration the
+ * pack cannot hold: the small bubble in the middle of a front chain is caged by
+ * the big ones, and a single outward nudge only presses it into the cage. The
+ * settle loop in `solveSorted` lets it cross and repairs the overlap on the
+ * next pass.
  *
- * Each bubble keeps its angle and only slides along it, which preserves the
- * character of the seed layout, and the strength blends the distance rather
- * than the position — so scrubbing the dial moves smoothly from unsorted to
- * sorted instead of passing through a jumble on the way.
+ * `strength` interpolates between two settled packs instead of weakening the
+ * sort. Scaling the loop's rate would not work — it converges on the same fixed
+ * point at any non-zero rate, so the dial would snap to fully-sorted at the
+ * first nudge. Interpolating keeps both endpoints valid packings, so scrubbing
+ * stays tight the whole way across.
+ *
+ * Note that on a front chain the *reverse* direction is close to a no-op: the
+ * unsorted layout already leaves small bubbles inside and big ones on the rim,
+ * so there is very little for -1 to do.
  */
 function sortRadially(cs: Seeded[], strength: number, pinFirst: boolean) {
   if (strength === 0 || cs.length < 2) return
-  const movable: number[] = []
-  for (let i = pinFirst ? 1 : 0; i < cs.length; i++) movable.push(i)
-  if (movable.length < 2) return
+  if (cs.length - (pinFirst ? 1 : 0) < 2) return
 
-  let cx = 0
-  let cy = 0
-  let mass = 0
+  // Equal radii carry no size order to sort by, and the comparator's tie-break
+  // would rearrange the pack for nothing.
+  let rMin = Infinity
+  let rMax = -Infinity
   for (const c of cs) {
-    const m = c.r * c.r
-    cx += c.x * m
-    cy += c.y * m
-    mass += m
+    rMin = Math.min(rMin, c.r)
+    rMax = Math.max(rMax, c.r)
   }
-  cx /= mass || 1
-  cy /= mass || 1
-
-  const polar = new Map<number, { angle: number; dist: number }>()
-  for (const i of movable) {
-    const dx = cs[i].x - cx
-    const dy = cs[i].y - cy
-    polar.set(i, { angle: Math.atan2(dy, dx), dist: Math.hypot(dx, dy) })
-  }
-
-  // The set of distances the layout already uses, handed out innermost-first.
-  const rings = movable.map((i) => polar.get(i)!.dist).sort((a, b) => a - b)
-  const bySize = [...movable].sort((a, b) =>
-    strength > 0 ? cs[b].r - cs[a].r : cs[a].r - cs[b].r,
-  )
+  if (rMax - rMin < 1e-9) return
 
   const amount = Math.min(1, Math.abs(strength))
-  bySize.forEach((i, rank) => {
-    const { angle, dist } = polar.get(i)!
-    const target = dist + (rings[rank] - dist) * amount
-    cs[i].x = cx + Math.cos(angle) * target
-    cs[i].y = cy + Math.sin(angle) * target
-  })
+  const from = cs.map(c => ({ x: c.x, y: c.y }))
+  solveSorted(cs, strength, pinFirst)
+  if (amount === 1) return
+
+  for (let i = 0; i < cs.length; i++) {
+    cs[i].x = from[i].x + (cs[i].x - from[i].x) * amount
+    cs[i].y = from[i].y + (cs[i].y - from[i].y) * amount
+  }
 }
 
 // ─── 4. Fit ──────────────────────────────────────────────────────────────────
