@@ -47,6 +47,10 @@ export interface PackOptions {
   compaction: number
   /** Pin the largest bubble at the centre instead of letting it drift. */
   centerAnchor: boolean
+  /** +1 draws big bubbles inward and small ones to the rim; -1 reverses it. */
+  radialSort: number
+  /** 0 centres the cluster's extent (fullest fill), 1 centres its visual mass. */
+  centering: number
   /** Random positional nudge applied to the seed layout. */
   jitter: number
   seed: number
@@ -406,6 +410,63 @@ function relax(cs: Seeded[], iterations: number, compaction: number, pinFirst: b
   }
 }
 
+/**
+ * Reorder the arrangement so size tracks distance from the middle: at +1 the
+ * biggest bubbles take the innermost positions and the small ones are left on
+ * the rim, at -1 the reverse.
+ *
+ * Works on the *distances* the layout already produced rather than pushing
+ * circles around with a radial force. A settled pack is jammed — every inward
+ * nudge is immediately undone by the separation pass, so a force approach
+ * measurably does nothing (it moved the size/distance correlation by 0.00 on
+ * front chain). Redistributing the existing radii and letting separation clean
+ * up afterwards actually moves the arrangement.
+ *
+ * Each bubble keeps its angle and only slides along it, which preserves the
+ * character of the seed layout, and the strength blends the distance rather
+ * than the position — so scrubbing the dial moves smoothly from unsorted to
+ * sorted instead of passing through a jumble on the way.
+ */
+function sortRadially(cs: Seeded[], strength: number, pinFirst: boolean) {
+  if (strength === 0 || cs.length < 2) return
+  const movable: number[] = []
+  for (let i = pinFirst ? 1 : 0; i < cs.length; i++) movable.push(i)
+  if (movable.length < 2) return
+
+  let cx = 0
+  let cy = 0
+  let mass = 0
+  for (const c of cs) {
+    const m = c.r * c.r
+    cx += c.x * m
+    cy += c.y * m
+    mass += m
+  }
+  cx /= mass || 1
+  cy /= mass || 1
+
+  const polar = new Map<number, { angle: number; dist: number }>()
+  for (const i of movable) {
+    const dx = cs[i].x - cx
+    const dy = cs[i].y - cy
+    polar.set(i, { angle: Math.atan2(dy, dx), dist: Math.hypot(dx, dy) })
+  }
+
+  // The set of distances the layout already uses, handed out innermost-first.
+  const rings = movable.map((i) => polar.get(i)!.dist).sort((a, b) => a - b)
+  const bySize = [...movable].sort((a, b) =>
+    strength > 0 ? cs[b].r - cs[a].r : cs[a].r - cs[b].r,
+  )
+
+  const amount = Math.min(1, Math.abs(strength))
+  bySize.forEach((i, rank) => {
+    const { angle, dist } = polar.get(i)!
+    const target = dist + (rings[rank] - dist) * amount
+    cs[i].x = cx + Math.cos(angle) * target
+    cs[i].y = cy + Math.sin(angle) * target
+  })
+}
+
 // ─── 4. Fit ──────────────────────────────────────────────────────────────────
 
 /**
@@ -439,14 +500,50 @@ export function enclosingCircle(cs: Seeded[]): { x: number; y: number; r: number
   return { x: cx, y: cy, r }
 }
 
-/** Centre the cluster on the origin and scale it to exactly fill the parent. */
-function fitToUnit(cs: Seeded[], inset: number) {
+/**
+ * Centre the cluster on the origin and scale it to fill the parent.
+ *
+ * There are two different "centres" worth having, so `centering` blends them:
+ *   - **0 — extent:** the middle of the enclosing circle. Fills the parent as
+ *     fully as possible, but a single outlying bubble can set the whole hull
+ *     and leave the mass looking pushed to one side.
+ *   - **1 — mass:** the area-weighted centroid. Visually balanced, at the cost
+ *     of a little slack at the rim, since the arrangement is no longer centred
+ *     on its own extent.
+ *
+ * Either way the scale is solved *after* choosing the centre, so the result
+ * still can't spill outside the parent.
+ */
+function fitToUnit(cs: Seeded[], inset: number, centering: number) {
   const hull = enclosingCircle(cs)
   if (hull.r === 0) return
-  const scale = (1 - inset) / hull.r
+
+  let cx = hull.x
+  let cy = hull.y
+  if (centering > 0) {
+    let mx = 0
+    let my = 0
+    let mass = 0
+    for (const c of cs) {
+      const m = c.r * c.r
+      mx += c.x * m
+      my += c.y * m
+      mass += m
+    }
+    mx /= mass || 1
+    my /= mass || 1
+    cx += (mx - cx) * centering
+    cy += (my - cy) * centering
+  }
+
+  let reach = 0
+  for (const c of cs) reach = Math.max(reach, Math.hypot(c.x - cx, c.y - cy) + c.r)
+  if (reach === 0) return
+
+  const scale = (1 - inset) / reach
   for (const c of cs) {
-    c.x = (c.x - hull.x) * scale
-    c.y = (c.y - hull.y) * scale
+    c.x = (c.x - cx) * scale
+    c.y = (c.y - cy) * scale
     c.r *= scale
   }
 }
@@ -489,10 +586,11 @@ export function packGroup(opts: PackOptions): PackedCircle[] {
   }
 
   relax(seeded, opts.relaxIterations, opts.compaction, opts.centerAnchor)
+  sortRadially(seeded, opts.radialSort, opts.centerAnchor)
   separate(seeded, opts.centerAnchor)
 
   for (const c of seeded) c.r -= pad
-  fitToUnit(seeded, opts.inset)
+  fitToUnit(seeded, opts.inset, opts.centering)
 
   return seeded.map((c, rank) => ({ id: owners[rank], rank, x: c.x, y: c.y, r: c.r }))
 }
